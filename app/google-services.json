@@ -1,0 +1,29 @@
+{
+  "project_info": {
+    "project_number": "336320996142",
+    "project_id": "com-example-appshare-9548a",
+    "storage_bucket": "com-example-appshare-9548a.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:336320996142:android:7b5a9e90e4e61f3f0b10bf",
+        "android_client_info": {
+          "package_name": "com.example.appshare"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyCh9gW1HQEwGzUMRlQC3PfvnytnIv7OxTg"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}
