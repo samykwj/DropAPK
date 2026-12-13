@@ -1,40 +1,41 @@
-# DropAPK - Ultra-Fast Android APK Manager & Sharer
+# DropAPK
 
-**DropAPK** is a premium, open-source Android APK manager and extraction utility built with modern Jetpack Compose and Material 3. It allows users to extract, back up, share, and manage installed applications with zero cloud telemetry and instant 1-tap operation.
+> **⚠️ Note:** DropAPK is currently in active development. You may encounter bugs or incomplete features. Feedback and bug reports are welcome!
 
----
+DropAPK is a lightweight, open-source Android application for extracting, backing up, sharing, and managing installed APKs. 
 
-## 🌟 Features
+Built entirely with Jetpack Compose, DropAPK provides a fast, local-first experience with no ads, no trackers, and no cloud telemetry. Whether you need to back up a system app or share an APK with a friend, DropAPK handles it directly on your device.
 
-- **⚡ Instant APK Extraction & Sharing**: Extract production APK files directly from your device and share via Quick Share, WhatsApp, or standard system targets.
-- **📂 Automatic APK Backups**: Save extracted APK files directly to your device's `Downloads/AppShare` directory with 1-tap installation and management.
-- **🔍 Fast Search & Smart Category Filters**: Instantly filter installed applications by User Apps, System Apps, Games, and Backups with instant real-time search.
-- **📦 Multi-Select Batch Operations**: Select multiple applications simultaneously for batch APK extraction or uninstallation.
-- **🛡️ Pre-Installed System App Safeguards**: Prominent warning confirmation dialogs before uninstalling critical pre-installed system applications.
-- **➕ External APK File Installer**: Install custom APK files directly from your local storage using the built-in floating action button.
-- **🎨 Pure OLED Black & Dynamic Theme**: Premium dark-first glassmorphic user interface supporting System, Light, and Pure OLED Black themes.
+## Features
 
----
+- **Extract & Share:** Pull production APKs directly from your device and share them via Quick Share, WhatsApp, or standard system targets.
+- **Local Backups:** Save extracted APK files directly to your `Downloads/DropAPK` folder with 1-tap installation.
+- **Search & Filters:** Quickly find apps and filter by User Apps, System Apps, Games, or Backups.
+- **Batch Operations:** Select multiple apps at once to extract, share, or uninstall them in bulk.
+- **Safety First:** Built-in warning dialogs prevent accidental uninstallation of critical system apps.
+- **External Installer:** Install external `.apk` files directly from local storage via the built-in file picker.
+- **OLED Dark Mode:** A true-black, high-contrast UI designed to look clean and run smoothly on modern Android devices.
 
-## 🛠️ Technical Details & Architecture
+## Technical Details
 
-- **UI & Design**: Declarative Jetpack Compose UI with Material 3, custom squircle shapes, and pixel-perfect density snapping (`toPxSnapped()`).
-- **Tactile Haptic Engine**: Custom `Modifier.pressFeel` touch handling with two-phase spring scaling (0.95x down to 1.02x overshoot) and multi-API vibration fallback (`Haptics.kt`).
-- **Dynamic Fading Edges**: Hardware-accelerated `Modifier.fadingEdges` using offscreen compositing to fade scroll boundaries dynamically.
-- **Asynchronous Coroutines & I/O**: Package scanning and APK extraction executed asynchronously off the main thread on `Dispatchers.IO` to prevent ANRs.
-- **Secure File Sharing**: Full `FileProvider` integration for secure inter-app URI sharing on Android 7.0+ (API 24 to 37).
+DropAPK is built to be fast and not hog your battery.
 
----
+- **UI:** 100% Jetpack Compose with Material 3. Includes custom shape tokens, pixel-perfect density snapping, and dynamic fading edges.
+- **Tactile Haptics:** A custom `Modifier.pressFeel` engine that applies two-phase spring scaling and multi-API vibration fallbacks without breaking scroll gestures.
+- **Threading:** All package scanning and APK extraction runs on `Dispatchers.IO` to prevent UI jank or ANRs.
+- **Security:** Uses `FileProvider` to securely share URIs with other apps on Android 7.0+ (API 24+).
+- **No Background Services:** The app does no background polling, no analytics, and requires no internet connection to function.
 
-## 📥 Installation
+## Installation
 
-1. Clone or download this repository.
-2. Open the project in **Android Studio (Ladybug or newer)**.
-3. Build the APK using `./gradlew app:assembleRelease` or via **Build > Generate Signed Bundle / APK**.
-4. Transfer the `.apk` file to your Android device (API 24+) and tap to install.
+1. Go to the [Releases](https://github.com/samykwj/DropAPK/releases) page.
+2. Download the latest `DropAPK-v1.0.0.apk`.
+3. Install it on your Android device (Android 7.0 / API 24 or higher required). You may need to enable "Install from unknown sources."
 
----
+## Building from Source
 
-## 👤 Author
+1. Clone the repo:
+   ```bash
+   git clone https://github.com/samykwj/DropAPK.git
 
-Developed with care by **Samy Kahwaji**.
+Developed by Samy Kahwaji
