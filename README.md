@@ -43,6 +43,4 @@ DropAPK is built to be fast and not hog your battery.
    git clone https://github.com/samykwj/DropAPK.git
 
 Developed by Samy Kahwaji
-1. Clone the repo:
-   ```bash
-   git clone https://github.com/samykwj/DropAPK.git
+
