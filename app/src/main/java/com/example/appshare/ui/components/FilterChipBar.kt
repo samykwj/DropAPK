@@ -57,10 +57,11 @@ fun FilterChipBar(
     systemCount: Int,
     gamesCount: Int,
     backupsCount: Int,
+    hideSystemApps: Boolean,
     modifier: Modifier = Modifier
 ) {
     val haptic = LocalHapticFeedback.current
-    val categories = AppCategory.entries.toTypedArray()
+    val categories = AppCategory.entries.filter { if (hideSystemApps) it != AppCategory.SYSTEM else true }.toTypedArray()
     val listState = rememberLazyListState()
 
     LaunchedEffect(selectedCategory) {

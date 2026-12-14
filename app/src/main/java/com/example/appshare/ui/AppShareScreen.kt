@@ -5,10 +5,19 @@ import android.net.Uri
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.Crossfade
 import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
 import androidx.compose.animation.shrinkVertically
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -23,6 +32,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
@@ -33,6 +43,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FloatingActionButton
+import androidx.compose.material3.FloatingActionButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
@@ -42,23 +53,34 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.appshare.data.AppCategory
 import com.example.appshare.data.AppInfo
+import com.example.appshare.ui.theme.DropDestructiveRed
+import com.example.appshare.utils.pressableItem
 import com.example.appshare.ui.components.AppCardItem
 import com.example.appshare.ui.components.AppDetailBottomSheet
 import com.example.appshare.ui.components.BackedUpCardItem
@@ -69,14 +91,14 @@ import com.example.appshare.ui.components.SearchBarOneUI
 import com.example.appshare.ui.components.SettingsBottomSheet
 import com.example.appshare.ui.components.SortBottomSheet
 import com.example.appshare.ui.components.ThemeBottomSheet
+import com.example.appshare.ui.components.UpdateBottomSheet
+import com.example.appshare.ui.components.PrivacyPolicyScreen
 import com.example.appshare.ui.theme.AppShareTheme
 import com.example.appshare.utils.fadingEdges
 import com.example.appshare.utils.performOneUIFeedback
 
 @Composable
-fun AppShareScreen(
-    viewModel: AppShareViewModel = viewModel()
-) {
+fun AppShareScreen(viewModel: AppShareViewModel = viewModel()) {
     val uiState by viewModel.uiState.collectAsState()
     val context = LocalContext.current
     val haptic = LocalHapticFeedback.current
@@ -110,6 +132,19 @@ fun AppShareScreen(
         uiState.statusMessage?.let { msg ->
             Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
             viewModel.clearStatusMessage()
+        }
+    }
+
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                viewModel.checkPermissionAndResumeInstall()
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
         }
     }
 
@@ -169,7 +204,8 @@ fun AppShareScreen(
                         userCount = uiState.userAppCount,
                         systemCount = uiState.systemAppCount,
                         gamesCount = uiState.gamesAppCount,
-                        backupsCount = uiState.backedUpApks.size
+                        backupsCount = uiState.backedUpApks.size,
+                        hideSystemApps = uiState.hideSystemApps
                     )
 
                     // Subheader showing app list count
@@ -197,23 +233,63 @@ fun AppShareScreen(
 
                         Text(
                             text = uiState.selectedSortOption.label,
-                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.5.sp),
+                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
                             color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.8f)
                         )
                     }
 
-                    // App List Body with silky-smooth Crossfade transitions
-                    Crossfade(
+                    val activeCategories = remember(uiState.hideSystemApps) {
+                        AppCategory.entries.filter { if (uiState.hideSystemApps) it != AppCategory.SYSTEM else true }
+                    }
+                    var totalDragAmount by remember { mutableFloatStateOf(0f) }
+
+                    // App List Body with silky-smooth directional slide & fade transitions + tab swiping
+                    AnimatedContent(
                         targetState = Triple(
                             uiState.isLoading,
                             if (uiState.selectedCategory == AppCategory.BACKUPS) uiState.filteredBackups.isEmpty() else uiState.filteredApps.isEmpty(),
-                            uiState.selectedCategory == AppCategory.BACKUPS
+                            uiState.selectedCategory
                         ),
+                        transitionSpec = {
+                            val oldCategory = initialState.third
+                            val newCategory = targetState.third
+                            val oldIndex = activeCategories.indexOf(oldCategory)
+                            val newIndex = activeCategories.indexOf(newCategory)
+
+                            if (newIndex > oldIndex) {
+                                (slideInHorizontally { width -> width / 3 } + fadeIn(animationSpec = androidx.compose.animation.core.tween(220))).togetherWith(
+                                    slideOutHorizontally { width -> -width / 3 } + fadeOut(animationSpec = androidx.compose.animation.core.tween(220))
+                                )
+                            } else {
+                                (slideInHorizontally { width -> -width / 3 } + fadeIn(animationSpec = androidx.compose.animation.core.tween(220))).togetherWith(
+                                    slideOutHorizontally { width -> width / 3 } + fadeOut(animationSpec = androidx.compose.animation.core.tween(220))
+                                )
+                            }
+                        },
                         modifier = Modifier
                             .fillMaxSize()
-                            .weight(1f),
-                        label = "AppListCrossfade"
-                    ) { (isLoading, isEmpty, isBackupsTab) ->
+                            .weight(1f)
+                            .pointerInput(uiState.selectedCategory, activeCategories) {
+                                detectHorizontalDragGestures(
+                                    onDragStart = { totalDragAmount = 0f },
+                                    onHorizontalDrag = { _, dragAmount ->
+                                        totalDragAmount += dragAmount
+                                    },
+                                    onDragEnd = {
+                                        val currentIndex = activeCategories.indexOf(uiState.selectedCategory)
+                                        if (totalDragAmount < -100f && currentIndex < activeCategories.size - 1) {
+                                            haptic.performOneUIFeedback()
+                                            viewModel.onCategorySelected(activeCategories[currentIndex + 1])
+                                        } else if (totalDragAmount > 100f && currentIndex > 0) {
+                                            haptic.performOneUIFeedback()
+                                            viewModel.onCategorySelected(activeCategories[currentIndex - 1])
+                                        }
+                                    }
+                                )
+                            },
+                        label = "AppListAnimatedContent"
+                    ) { (isLoading, isEmpty, category) ->
+                        val isBackupsTab = category == AppCategory.BACKUPS
                         when {
                             isLoading && !isBackupsTab -> {
                                 Box(
@@ -317,28 +393,30 @@ fun AppShareScreen(
                     }
                 }
 
-                // Plus (+) FAB to install a specific external APK file (Neutral light grey with black plus)
+                // Plus (+) FAB with Solid Settings-Style Glass/Surface Circle
                 FloatingActionButton(
                     onClick = {
                         haptic.performOneUIFeedback()
                         apkPickerLauncher.launch("*/*")
                     },
-                    containerColor = Color(0xFFE8E8EC),
-                    contentColor = Color.Black,
-                    shape = RoundedCornerShape(28.dp),
+                    containerColor = MaterialTheme.colorScheme.surfaceVariant,
+                    contentColor = MaterialTheme.colorScheme.onSurface,
+                    shape = CircleShape,
                     modifier = Modifier
                         .align(Alignment.BottomEnd)
                         .padding(bottom = if (uiState.isMultiSelectMode) 88.dp else 24.dp, end = 16.dp)
+                        .size(56.dp),
+                    elevation = FloatingActionButtonDefaults.elevation(defaultElevation = 6.dp)
                 ) {
                     Icon(
                         imageVector = Icons.Default.Add,
                         contentDescription = "Install Custom APK",
-                        tint = Color.Black,
+                        tint = MaterialTheme.colorScheme.onSurface,
                         modifier = Modifier.size(26.dp)
                     )
                 }
 
-                // Multi-Select Floating Action Bar
+                // Multi-Select Floating Action Bar (Solid Settings Card Style)
                 MultiSelectBar(
                     selectedCount = uiState.selectedPackageNames.size,
                     onShareSelected = viewModel::shareSelectedApps,
@@ -387,54 +465,173 @@ fun AppShareScreen(
         // System App Uninstall Warning Dialog
         if (uiState.appPendingSystemUninstall != null) {
             val sysApp = uiState.appPendingSystemUninstall!!
-            AlertDialog(
+            androidx.compose.ui.window.Dialog(
                 onDismissRequest = viewModel::dismissSystemUninstallWarning,
-                title = {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Icon(
-                            imageVector = Icons.Default.Warning,
-                            contentDescription = "Warning",
-                            tint = Color(0xFFFF3B30),
-                            modifier = Modifier.size(24.dp)
+                properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false)
+            ) {
+                AnimatedVisibility(
+                    visible = true,
+                    enter = scaleIn(
+                        initialScale = 0.9f,
+                        animationSpec = androidx.compose.animation.core.spring(
+                            dampingRatio = 0.8f,
+                            stiffness = androidx.compose.animation.core.Spring.StiffnessMedium
                         )
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Text("System App Warning")
-                    }
-                },
-                text = {
-                    Text(
-                        text = "You are about to uninstall or remove '${sysApp.appName}' (${sysApp.packageName}).\n\nRemoving pre-installed system applications can cause system instability, bootloops, or broken features. Proceed with caution.",
-                        style = MaterialTheme.typography.bodyMedium
-                    )
-                },
-                confirmButton = {
-                    Button(
-                        onClick = {
-                            haptic.performOneUIFeedback()
-                            viewModel.proceedSystemUninstall()
-                        },
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = Color(0xFFFF3B30),
-                            contentColor = Color.White
-                        ),
-                        shape = RoundedCornerShape(12.dp)
+                    ) + fadeIn(animationSpec = androidx.compose.animation.core.tween(200))
+                ) {
+                    Surface(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 20.dp),
+                        shape = RoundedCornerShape(28.dp),
+                        color = Color(0xFF121215),
+                        tonalElevation = 8.dp,
+                        border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.15f))
                     ) {
-                        Text("Proceed")
-                    }
-                },
-                dismissButton = {
-                    TextButton(
-                        onClick = {
-                            haptic.performOneUIFeedback()
-                            viewModel.dismissSystemUninstallWarning()
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(24.dp),
+                            verticalArrangement = Arrangement.spacedBy(16.dp)
+                        ) {
+                            // Header Row with Squircle Icon Tile
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(14.dp)
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(44.dp)
+                                        .clip(RoundedCornerShape(14.dp))
+                                        .background(MaterialTheme.colorScheme.error.copy(alpha = 0.15f)),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.Warning,
+                                        contentDescription = "Warning",
+                                        tint = MaterialTheme.colorScheme.error,
+                                        modifier = Modifier.size(22.dp)
+                                    )
+                                }
+                                Text(
+                                    text = "Uninstall System App?",
+                                    style = MaterialTheme.typography.titleLarge.copy(
+                                        fontWeight = FontWeight.Bold,
+                                        fontSize = 18.sp
+                                    ),
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                            }
+
+                            // Grouped Card for App Info
+                            Surface(
+                                modifier = Modifier.fillMaxWidth(),
+                                shape = RoundedCornerShape(20.dp),
+                                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f),
+                                border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.12f))
+                            ) {
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(16.dp),
+                                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    Text(
+                                        text = sysApp.appName,
+                                        style = MaterialTheme.typography.bodyLarge.copy(
+                                            fontWeight = FontWeight.Bold,
+                                            fontSize = 15.sp
+                                        ),
+                                        color = MaterialTheme.colorScheme.onSurface
+                                    )
+                                    Text(
+                                        text = sysApp.packageName,
+                                        style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.sp),
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            }
+
+                            // Body Text & Warning
+                            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                Text(
+                                    text = "This is a core system component. Deleting pre-installed system apps can permanently brick your device, cause bootloops, or disable essential phone features.",
+                                    style = MaterialTheme.typography.bodyMedium.copy(fontSize = 13.5.sp, lineHeight = 19.sp),
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+
+                                Text(
+                                    text = "⚠️ Are you sure you want to risk permanent damage? The developer is not responsible for any issues, data loss, or bricked devices.",
+                                    style = MaterialTheme.typography.bodySmall.copy(
+                                        fontWeight = FontWeight.SemiBold,
+                                        fontSize = 12.sp,
+                                        lineHeight = 16.sp
+                                    ),
+                                    color = MaterialTheme.colorScheme.error
+                                )
+                            }
+
+                            Spacer(modifier = Modifier.height(4.dp))
+
+                            // Action Buttons with pressableItem
+                            Column(
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Button(
+                                    onClick = {
+                                        haptic.performOneUIFeedback()
+                                        viewModel.proceedSystemUninstall()
+                                    },
+                                    colors = ButtonDefaults.buttonColors(
+                                        containerColor = MaterialTheme.colorScheme.error,
+                                        contentColor = Color.White
+                                    ),
+                                    shape = RoundedCornerShape(20.dp),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(52.dp)
+                                        .pressableItem(onClick = {
+                                            haptic.performOneUIFeedback()
+                                            viewModel.proceedSystemUninstall()
+                                        })
+                                ) {
+                                    Text(
+                                        text = "I UNDERSTAND THE RISKS",
+                                        style = MaterialTheme.typography.labelLarge.copy(
+                                            fontWeight = FontWeight.Bold,
+                                            fontSize = 13.5.sp
+                                        )
+                                    )
+                                }
+
+                                TextButton(
+                                    onClick = {
+                                        haptic.performOneUIFeedback()
+                                        viewModel.dismissSystemUninstallWarning()
+                                    },
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(48.dp)
+                                        .pressableItem(onClick = {
+                                            haptic.performOneUIFeedback()
+                                            viewModel.dismissSystemUninstallWarning()
+                                        })
+                                ) {
+                                    Text(
+                                        text = "Cancel & Keep Safe",
+                                        style = MaterialTheme.typography.labelLarge.copy(
+                                            fontWeight = FontWeight.SemiBold,
+                                            fontSize = 14.sp
+                                        ),
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            }
                         }
-                    ) {
-                        Text("Cancel")
                     }
-                },
-                shape = RoundedCornerShape(24.dp),
-                containerColor = MaterialTheme.colorScheme.surface
-            )
+                }
+            }
         }
 
         // App Detail BottomSheet Modal
@@ -483,6 +680,15 @@ fun AppShareScreen(
             SettingsBottomSheet(
                 forceDefaultIcons = uiState.forceDefaultIcons,
                 onToggleForceDefaultIcons = viewModel::toggleForceDefaultIcons,
+                autoCheckUpdates = uiState.autoCheckUpdates,
+                onToggleAutoCheckUpdates = viewModel::toggleAutoCheckUpdates,
+                hideSystemApps = uiState.hideSystemApps,
+                onToggleHideSystemApps = viewModel::toggleHideSystemApps,
+                blurEffectsEnabled = uiState.blurEffectsEnabled,
+                onToggleBlurEffects = viewModel::toggleBlurEffects,
+                updateUiState = uiState.updateUiState,
+                onCheckForUpdates = viewModel::checkForUpdates,
+                onDownloadUpdate = viewModel::downloadAndInstallUpdate,
                 onRunDiagnostic = {
                     viewModel.toggleSettingsDialog(false)
                     viewModel.runDiagnosticTest()
@@ -510,7 +716,18 @@ fun AppShareScreen(
                         )
                     )
                 },
+                onOpenPrivacyPolicy = {
+                    viewModel.toggleSettingsDialog(false)
+                    viewModel.togglePrivacyPolicy(true)
+                },
                 onDismiss = { viewModel.toggleSettingsDialog(false) }
+            )
+        }
+
+        // Privacy Policy Screen Overlay
+        if (uiState.showPrivacyPolicy) {
+            PrivacyPolicyScreen(
+                onBack = { viewModel.togglePrivacyPolicy(false) }
             )
         }
     }

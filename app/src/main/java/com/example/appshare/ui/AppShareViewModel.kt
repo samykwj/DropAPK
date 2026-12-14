@@ -1,6 +1,7 @@
 package com.example.appshare.ui
 
 import android.app.Application
+import android.content.Context
 import android.content.Intent
 import android.os.Environment
 import androidx.lifecycle.AndroidViewModel
@@ -12,8 +13,16 @@ import com.example.appshare.data.AppRepository
 import com.example.appshare.data.BackedUpApk
 import com.example.appshare.data.SortOption
 import com.example.appshare.ui.theme.ThemeMode
+import com.example.appshare.updater.CheckResult
+import com.example.appshare.updater.DownloadProgress
+import com.example.appshare.updater.DropApkDownloader
+import com.example.appshare.updater.DropApkInstaller
+import com.example.appshare.updater.ErrorKind
+import com.example.appshare.updater.GitHubUpdateChecker
+import com.example.appshare.updater.ReleaseInfo
 import com.example.appshare.utils.ApkSharer
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -24,6 +33,20 @@ import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+
+sealed interface UpdateUiState {
+    object Idle : UpdateUiState
+    object Checking : UpdateUiState
+    data class UpToDate(val lastCheckedText: String) : UpdateUiState
+    data class UpdateAvailable(val info: ReleaseInfo) : UpdateUiState
+    data class Downloading(val progress: DownloadProgress) : UpdateUiState
+    object Verifying : UpdateUiState
+    data class ReadyToInstall(val info: ReleaseInfo, val apkFile: File) : UpdateUiState
+    data class NeedsPermission(val info: ReleaseInfo, val apkFile: File) : UpdateUiState
+    object Installing : UpdateUiState
+    data class Success(val version: String) : UpdateUiState
+    data class Error(val kind: ErrorKind, val message: String, val canRetry: Boolean = true) : UpdateUiState
+}
 
 data class AppShareUiState(
     val allApps: List<AppInfo> = emptyList(),
@@ -41,7 +64,13 @@ data class AppShareUiState(
     val showSortDialog: Boolean = false,
     val showThemeDialog: Boolean = false,
     val showSettingsDialog: Boolean = false,
+    val showUpdateSheet: Boolean = false,
+    val showPrivacyPolicy: Boolean = false,
     val forceDefaultIcons: Boolean = false,
+    val hideSystemApps: Boolean = true,
+    val blurEffectsEnabled: Boolean = true,
+    val updateUiState: UpdateUiState = UpdateUiState.Idle,
+    val autoCheckUpdates: Boolean = true,
     val appPendingSystemUninstall: AppInfo? = null,
     val isExtractingApk: Boolean = false,
     val statusMessage: String? = null,
@@ -59,9 +88,210 @@ class AppShareViewModel(application: Application) : AndroidViewModel(application
     private val _uiState = MutableStateFlow(AppShareUiState())
     val uiState: StateFlow<AppShareUiState> = _uiState.asStateFlow()
 
+    private var downloadJob: Job? = null
+
     init {
         loadInstalledApps()
         loadBackedUpApks()
+        loadSettings()
+        checkJustUpdated()
+    }
+
+    private fun supportsBackdropBlur(context: Context): Boolean {
+        val am = context.getSystemService(Context.ACTIVITY_SERVICE) as android.app.ActivityManager
+        return android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S && !am.isLowRamDevice
+    }
+
+    private fun checkJustUpdated() {
+        val updatedVer = DropApkInstaller.consumeJustUpdatedVersion(getApplication())
+        if (updatedVer != null) {
+            _uiState.update { it.copy(statusMessage = "Updated to $updatedVer successfully!") }
+        }
+    }
+
+    private fun loadSettings() {
+        try {
+            val prefs = getApplication<Application>().getSharedPreferences("dropapk_settings", Context.MODE_PRIVATE)
+            val autoCheck = prefs.getBoolean("auto_check_updates", true)
+            val hideSys = prefs.getBoolean("hide_system_apps", true)
+            val defaultBlur = supportsBackdropBlur(getApplication())
+            val blurEnabled = prefs.getBoolean("blur_effects_enabled", defaultBlur)
+            val lastCheckTime = prefs.getLong("last_update_check_time", 0L)
+
+            _uiState.update {
+                it.copy(
+                    autoCheckUpdates = autoCheck,
+                    hideSystemApps = hideSys,
+                    blurEffectsEnabled = blurEnabled
+                )
+            }
+
+            val sixHoursMs = 6 * 60 * 60 * 1000L
+            if (autoCheck && System.currentTimeMillis() - lastCheckTime > sixHoursMs) {
+                checkForUpdates(silent = true)
+            }
+        } catch (_: Exception) {}
+    }
+
+    fun toggleAutoCheckUpdates(enabled: Boolean) {
+        _uiState.update { it.copy(autoCheckUpdates = enabled) }
+        try {
+            val prefs = getApplication<Application>().getSharedPreferences("dropapk_settings", Context.MODE_PRIVATE)
+            prefs.edit().putBoolean("auto_check_updates", enabled).apply()
+        } catch (_: Exception) {}
+    }
+
+    fun toggleBlurEffects(enabled: Boolean) {
+        _uiState.update { it.copy(blurEffectsEnabled = enabled) }
+        try {
+            val prefs = getApplication<Application>().getSharedPreferences("dropapk_settings", Context.MODE_PRIVATE)
+            prefs.edit().putBoolean("blur_effects_enabled", enabled).apply()
+        } catch (_: Exception) {}
+    }
+
+    fun toggleHideSystemApps(enabled: Boolean) {
+        _uiState.update { state ->
+            val newCategory = if (enabled && state.selectedCategory == AppCategory.SYSTEM) AppCategory.USER else state.selectedCategory
+            state.copy(hideSystemApps = enabled, selectedCategory = newCategory)
+        }
+        try {
+            val prefs = getApplication<Application>().getSharedPreferences("dropapk_settings", Context.MODE_PRIVATE)
+            prefs.edit().putBoolean("hide_system_apps", enabled).apply()
+        } catch (_: Exception) {}
+        applyFiltersAndSorting()
+    }
+
+    fun toggleUpdateSheet(show: Boolean) {
+        _uiState.update { it.copy(showUpdateSheet = show) }
+    }
+
+    fun togglePrivacyPolicy(show: Boolean) {
+        _uiState.update { it.copy(showPrivacyPolicy = show) }
+    }
+
+    fun checkForUpdates(silent: Boolean = false) {
+        viewModelScope.launch(Dispatchers.IO) {
+            if (!silent) {
+                _uiState.update { it.copy(updateUiState = UpdateUiState.Checking) }
+            }
+
+            try {
+                val prefs = getApplication<Application>().getSharedPreferences("dropapk_settings", Context.MODE_PRIVATE)
+                prefs.edit().putLong("last_update_check_time", System.currentTimeMillis()).apply()
+
+                val result = GitHubUpdateChecker.checkForUpdate(getApplication())
+
+                when (result) {
+                    is CheckResult.UpToDate -> {
+                        _uiState.update { it.copy(updateUiState = UpdateUiState.UpToDate(result.lastCheckedText)) }
+                    }
+                    is CheckResult.UpdateAvailable -> {
+                        _uiState.update {
+                            it.copy(
+                                updateUiState = UpdateUiState.UpdateAvailable(result.info),
+                                showUpdateSheet = true
+                            )
+                        }
+                    }
+                    is CheckResult.Error -> {
+                        if (!silent) {
+                            _uiState.update {
+                                it.copy(updateUiState = UpdateUiState.Error(result.kind, result.message))
+                            }
+                        }
+                    }
+                }
+            } catch (e: Exception) {
+                if (!silent) {
+                    _uiState.update {
+                        it.copy(updateUiState = UpdateUiState.Error(ErrorKind.NETWORK, "Failed to check updates: ${e.message}"))
+                    }
+                }
+            }
+        }
+    }
+
+    fun downloadAndInstallUpdate(downloadUrl: String, releaseTitle: String) {
+        val info = ReleaseInfo(
+            tagName = releaseTitle,
+            releaseTitle = releaseTitle,
+            releaseNotes = "Release update from GitHub",
+            publishedAt = "Recently",
+            htmlUrl = "https://github.com/samykwj/DropAPK/releases",
+            assetName = "DropAPK_update.apk",
+            assetSize = 0L,
+            downloadUrl = downloadUrl,
+            sha256 = null
+        )
+        startDownloadUpdate(info)
+    }
+
+    fun startDownloadUpdate(info: ReleaseInfo) {
+        downloadJob?.cancel()
+        downloadJob = viewModelScope.launch(Dispatchers.IO) {
+            _uiState.update { it.copy(updateUiState = UpdateUiState.Downloading(DownloadProgress())) }
+
+            try {
+                val apkFile = DropApkDownloader.downloadApk(getApplication(), info) { progress ->
+                    _uiState.update { it.copy(updateUiState = UpdateUiState.Downloading(progress)) }
+                }
+
+                _uiState.update { it.copy(updateUiState = UpdateUiState.Verifying) }
+
+                val canInstall = DropApkInstaller.canInstallPackages(getApplication())
+                if (!canInstall) {
+                    _uiState.update { it.copy(updateUiState = UpdateUiState.NeedsPermission(info, apkFile)) }
+                } else {
+                    _uiState.update { it.copy(updateUiState = UpdateUiState.ReadyToInstall(info, apkFile)) }
+                    installApkFile(info, apkFile)
+                }
+            } catch (e: Exception) {
+                _uiState.update {
+                    it.copy(updateUiState = UpdateUiState.Error(ErrorKind.NETWORK, e.message ?: "Download failed."))
+                }
+            }
+        }
+    }
+
+    fun cancelDownload() {
+        downloadJob?.cancel()
+        downloadJob = null
+        _uiState.update { it.copy(updateUiState = UpdateUiState.Idle) }
+    }
+
+    fun requestInstallPermission(info: ReleaseInfo, apkFile: File) {
+        DropApkInstaller.requestUnknownAppSourcesPermission(getApplication(), apkFile, info.tagName)
+    }
+
+    fun checkPermissionAndResumeInstall() {
+        val currentState = _uiState.value.updateUiState
+        if (currentState is UpdateUiState.NeedsPermission) {
+            if (DropApkInstaller.canInstallPackages(getApplication())) {
+                _uiState.update { it.copy(updateUiState = UpdateUiState.ReadyToInstall(currentState.info, currentState.apkFile)) }
+                installApkFile(currentState.info, currentState.apkFile)
+            }
+        }
+    }
+
+    fun installApkFile(info: ReleaseInfo, apkFile: File) {
+        _uiState.update { it.copy(updateUiState = UpdateUiState.Installing) }
+        viewModelScope.launch(Dispatchers.IO) {
+            val success = DropApkInstaller.installApk(getApplication(), apkFile, info.tagName)
+            if (!success) {
+                _uiState.update {
+                    it.copy(
+                        updateUiState = UpdateUiState.Error(
+                            ErrorKind.NETWORK,
+                            "Failed to start installer. Try opening the APK directly from Downloads."
+                        )
+                    )
+                }
+            }
+        }
+    }
+
+    fun skipVersion(tagName: String) {
+        _uiState.update { it.copy(showUpdateSheet = false, updateUiState = UpdateUiState.Idle) }
     }
 
     fun loadInstalledApps() {
@@ -367,12 +597,15 @@ class AppShareViewModel(application: Application) : AndroidViewModel(application
         val query = currentState.searchQuery.trim().lowercase()
         val category = currentState.selectedCategory
         val sortOption = currentState.selectedSortOption
+        val hideSystem = currentState.hideSystemApps
 
         var filtered = allApps.filter { app ->
+            if (hideSystem && app.isSystemApp) return@filter false
+
             val matchesCategory = when (category) {
                 AppCategory.ALL -> true
                 AppCategory.USER -> !app.isSystemApp
-                AppCategory.SYSTEM -> app.isSystemApp
+                AppCategory.SYSTEM -> !hideSystem && app.isSystemApp
                 AppCategory.GAMES -> app.category == AppCategory.GAMES
                 AppCategory.SOCIAL -> app.category == AppCategory.SOCIAL
                 AppCategory.TOOLS -> app.category == AppCategory.TOOLS
